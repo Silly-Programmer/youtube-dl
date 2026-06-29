@@ -1,0 +1,12 @@
+# render.yaml — Deploy on Render.com
+services:
+  - type: web
+    name: ytdl-app
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: 3000
+      - key: NODE_ENV
+        value: production
