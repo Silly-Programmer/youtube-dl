@@ -368,6 +368,12 @@
       color: #d4b8ff;
     }
 
+    .pill:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+      text-decoration: line-through;
+    }
+
     /* ── Download Button ──────────────────────────────────── */
     .btn-download {
       width: 100%;
@@ -704,7 +710,7 @@
 
   <!-- Feature tags -->
   <div class="features">
-    <span class="feat-tag">MP4 · WebM · MKV · AVI · MOV</span>
+    <span class="feat-tag">MP4 · WebM · MKV</span>
     <span class="feat-tag">MP3 · AAC · FLAC · WAV · OPUS · M4A · OGG</span>
     <span class="feat-tag">Up to 4K</span>
     <span class="feat-tag">Playlists unsupported</span>
@@ -780,8 +786,9 @@
 let currentType = 'video';
 let selectedFormat = 'mp4';
 let selectedQuality = 'best';
+let availability = null;
 
-const VIDEO_FORMATS  = ['mp4','webm','mkv','avi','mov'];
+const VIDEO_FORMATS  = ['mp4','webm','mkv'];
 const AUDIO_FORMATS  = ['mp3','aac','flac','wav','opus','m4a','ogg'];
 const VIDEO_QUALITY  = ['best','2160','1440','1080','720','480','360','240'];
 const AUDIO_QUALITY  = ['320','256','192','128','96','64'];
@@ -800,6 +807,13 @@ function setType(type) {
   renderOptions();
 }
 
+function isOptionAvailable(kind, item) {
+  if (!availability) return true;
+  const group = availability[currentType];
+  const list = kind === 'format' ? group?.formats : group?.qualities;
+  return Array.isArray(list) ? list.includes(item) : true;
+}
+
 function renderOptions() {
   const formats  = currentType === 'video' ? VIDEO_FORMATS : AUDIO_FORMATS;
   const qualities = currentType === 'video' ? VIDEO_QUALITY : AUDIO_QUALITY;
@@ -807,19 +821,34 @@ function renderOptions() {
   // Reset selections if they don't exist in new lists
   if (!formats.includes(selectedFormat))  selectedFormat  = formats[0];
   if (!qualities.includes(selectedQuality)) selectedQuality = qualities[0];
+  if (!isOptionAvailable('format', selectedFormat)) {
+    selectedFormat = formats.find(item => isOptionAvailable('format', item)) || formats[0];
+  }
+  if (!isOptionAvailable('quality', selectedQuality)) {
+    selectedQuality = qualities.find(item => isOptionAvailable('quality', item)) || qualities[0];
+  }
 
-  renderPills('format-grid',  formats,   selectedFormat,  v => { selectedFormat  = v; renderPills('format-grid',  formats,   v); });
-  renderPills('quality-grid', qualities, selectedQuality, v => { selectedQuality = v; renderPills('quality-grid', qualities, v); });
+  renderPills('format-grid', formats, selectedFormat, v => {
+    selectedFormat = v;
+    renderOptions();
+  }, item => !isOptionAvailable('format', item));
+  renderPills('quality-grid', qualities, selectedQuality, v => {
+    selectedQuality = v;
+    renderOptions();
+  }, item => !isOptionAvailable('quality', item));
 }
 
-function renderPills(gridId, items, selected, onSelect) {
+function renderPills(gridId, items, selected, onSelect, isDisabled = () => false) {
   const grid = document.getElementById(gridId);
   grid.innerHTML = '';
   items.forEach(item => {
+    const disabled = isDisabled(item);
     const p = document.createElement('button');
     p.className = 'pill' + (item === selected ? ' selected' : '');
+    p.disabled = disabled;
     p.textContent = QUALITY_LABELS[item] || item.toUpperCase();
     p.onclick = () => {
+      if (disabled) return;
       onSelect(item);
     };
     grid.appendChild(p);
@@ -859,6 +888,9 @@ async function fetchInfo() {
     });
     const d = await r.json();
     if (!r.ok) { showError(d.error || 'Failed to fetch info'); return; }
+
+    availability = d.availability || null;
+    renderOptions();
 
     document.getElementById('thumb').src = d.thumbnail || '';
     document.getElementById('vid-title').textContent = d.title || 'Unknown title';
@@ -909,6 +941,10 @@ const DL_BTN_DEFAULT = `<span class="btn-inner">
 async function startDownload() {
   const url = document.getElementById('url-input').value.trim();
   if (!url) { showError('Please enter a URL.'); return; }
+  if (!isOptionAvailable('format', selectedFormat) || !isOptionAvailable('quality', selectedQuality)) {
+    showError('Selected format or quality is not available for this video. Choose another option.');
+    return;
+  }
 
   clearStatus();
   clearLog();

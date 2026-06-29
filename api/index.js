@@ -1,10 +1,10 @@
-const express   = require('express');
+const express = require('express');
 const { spawn, execSync } = require('child_process');
-const path      = require('path');
-const fs        = require('fs');
-const os        = require('os');
-const cors      = require('cors');
-const crypto    = require('crypto');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const cors = require('cors');
+const crypto = require('crypto');
 
 const app = express();
 app.use(cors());
@@ -13,8 +13,18 @@ app.use(express.static(path.join(__dirname, '../public')));
 
 // ─── Log ring buffer ──────────────────────────────────────────────────────────
 const logs = [];
+function formatLogArg(arg) {
+  if (typeof arg === 'string') return arg;
+  try {
+    const json = JSON.stringify(arg);
+    return json === undefined ? String(arg) : json;
+  } catch {
+    return String(arg);
+  }
+}
+
 function log(...args) {
-  const line = `[${new Date().toISOString()}] ${args.join(' ')}`;
+  const line = `[${new Date().toISOString()}] ${args.map(formatLogArg).join(' ')}`;
   console.log(line);
   logs.push(line);
   if (logs.length > 300) logs.shift();
@@ -22,9 +32,9 @@ function log(...args) {
 
 
 
-function cleanup(dir){
-  if(!dir) return;
-  try{ fs.rmSync(dir,{recursive:true,force:true}); }catch(e){ log('Cleanup failed',e.message); }
+function cleanup(dir) {
+  if (!dir) return;
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { log('Cleanup failed', e.message); }
 }
 
 // ─── Binary resolution ────────────────────────────────────────────────────────
@@ -32,7 +42,7 @@ const IS_WIN = process.platform === 'win32';
 
 function getBin(name) {
   if (name === 'yt-dlp') {
-    if (process.env.YTDLP_PATH)  return process.env.YTDLP_PATH;
+    if (process.env.YTDLP_PATH) return process.env.YTDLP_PATH;
     // winget, pip, scoop all install as yt-dlp.exe on Windows
     return IS_WIN ? 'yt-dlp.exe' : 'yt-dlp';
   }
@@ -64,14 +74,10 @@ function getFfmpegLocation() {
   return resolveCommandPath(getBin('ffmpeg'));
 }
 
-// On Windows, Node's spawn does NOT search PATH for executables unless
-// shell:true is set. This is the #1 cause of "exit code null" on Windows.
 function spawnSafe(bin, args) {
-  log('spawn:', bin, args.join(' '));
-  return spawn(bin, args, {
-    shell: IS_WIN,       // Windows: use cmd.exe so PATH is searched
-    windowsHide: true,  // don't flash a black console window
-  });
+  const resolved = resolveCommandPath(bin);
+  log('spawn:', resolved, args.join(' '));
+  return spawn(resolved, args, { windowsHide: true });
 }
 
 function checkBin(bin) {
@@ -87,13 +93,55 @@ function checkBin(bin) {
 }
 
 // ─── Format lists ─────────────────────────────────────────────────────────────
-const VIDEO_FORMATS = ['mp4','webm','mkv','avi','mov'];
-const AUDIO_FORMATS = ['mp3','aac','flac','wav','opus','m4a','ogg'];
-const VIDEO_QUALITY = ['best','2160','1440','1080','720','480','360','240'];
-const AUDIO_QUALITY = ['320','256','192','128','96','64'];
+const VIDEO_FORMATS = ['mp4', 'webm', 'mkv'];
+const AUDIO_FORMATS = ['mp3', 'aac', 'flac', 'wav', 'opus', 'm4a', 'ogg'];
+const VIDEO_QUALITY = ['best', '2160', '1440', '1080', '720', '480', '360', '240'];
+const AUDIO_QUALITY = ['320', '256', '192', '128', '96', '64'];
 
 function sanitizeFilename(name) {
   return (name || 'download').replace(/[^\w\s\-\.()[\]]/g, '').trim().slice(0, 200) || 'download';
+}
+
+function getMediaAvailability(info) {
+  const formats = Array.isArray(info.formats) ? info.formats : [];
+  const hasVideo = formats.some(f => f.vcodec && f.vcodec !== 'none');
+  const hasAudio = formats.some(f => f.acodec && f.acodec !== 'none');
+  const videoExts = new Set(
+    formats
+      .filter(f => f.vcodec && f.vcodec !== 'none')
+      .map(f => String(f.ext || '').toLowerCase())
+  );
+  const audioExts = new Set(
+    formats
+      .filter(f => f.acodec && f.acodec !== 'none' && (!f.vcodec || f.vcodec === 'none'))
+      .map(f => String(f.ext || '').toLowerCase())
+  );
+  const videoHeights = [...new Set(
+    formats
+      .filter(f => f.vcodec && f.vcodec !== 'none' && Number(f.height))
+      .map(f => Number(f.height))
+  )].sort((a, b) => a - b);
+  const maxHeight = videoHeights[videoHeights.length - 1] || 0;
+
+  return {
+    video: {
+      formats: VIDEO_FORMATS.filter(fmt => {
+        if (!hasVideo) return false;
+        if (fmt === 'mkv') return true;
+        if (fmt === 'mp4') return videoExts.has('mp4');
+        if (fmt === 'webm') return videoExts.has('webm') && audioExts.has('webm');
+        return false;
+      }),
+      qualities: VIDEO_QUALITY.filter(q =>
+        q === 'best' || (maxHeight >= Number(q) && videoHeights.some(h => h <= Number(q)))
+      ),
+      maxHeight: maxHeight || null,
+    },
+    audio: {
+      formats: hasAudio ? AUDIO_FORMATS : [],
+      qualities: hasAudio ? AUDIO_QUALITY : [],
+    },
+  };
 }
 
 // ─── Build yt-dlp args ────────────────────────────────────────────────────────
@@ -114,25 +162,27 @@ function buildArgs(tmpDir, { type, format, quality }) {
 
   if (type === 'audio') {
     const fmt = AUDIO_FORMATS.includes(format) ? format : 'mp3';
-    const q   = AUDIO_QUALITY.includes(quality) ? quality : '192';
+    const q = AUDIO_QUALITY.includes(quality) ? quality : '192';
     args.push('-x', '--audio-format', fmt, '--audio-quality', q + 'k');
 
   } else {
     const fmt = VIDEO_FORMATS.includes(format) ? format : 'mp4';
-    const q   = VIDEO_QUALITY.includes(quality) ? quality : 'best';
+    const q = VIDEO_QUALITY.includes(quality) ? quality : 'best';
+    const height = q === 'best' ? '' : `[height<=${q}]`;
 
-    if (q === 'best') {
+    if (fmt === 'mkv') {
+      args.push('-f', q === 'best' ? 'bestvideo+bestaudio/best' : `bestvideo${height}+bestaudio/best${height}`);
+    } else if (fmt === 'webm') {
       args.push('-f',
-        `bestvideo[ext=${fmt}]+bestaudio[ext=m4a]/` +
-        `bestvideo[ext=${fmt}]+bestaudio/` +
-        `bestvideo+bestaudio/best`
+        `bestvideo${height}[ext=webm]+bestaudio[ext=webm]/` +
+        `bestvideo${height}[ext=webm]+bestaudio/` +
+        `best${height}[ext=webm]`
       );
     } else {
       args.push('-f',
-        `bestvideo[height<=${q}][ext=${fmt}]+bestaudio[ext=m4a]/` +
-        `bestvideo[height<=${q}][ext=${fmt}]+bestaudio/` +
-        `bestvideo[height<=${q}]+bestaudio/` +
-        `best[height<=${q}]/best`
+        `bestvideo${height}[ext=mp4]+bestaudio[ext=m4a]/` +
+        `bestvideo${height}[ext=mp4]+bestaudio/` +
+        `best${height}[ext=mp4]`
       );
     }
     args.push('--merge-output-format', fmt, '--remux-video', fmt);
@@ -164,7 +214,7 @@ function scheduleCleanup(token, tmpDir, ms = 10 * 60 * 1000) {
   setTimeout(() => {
     const p = pendingDownloads.get(token);
     if (p) {
-      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { }
       pendingDownloads.delete(token);
       log('Auto-cleaned token:', token);
     }
@@ -176,17 +226,17 @@ app.get('/api/health', (req, res) => {
   let ytdlpOk = false, ytdlpVer = 'not found';
   let ffmpegOk = false, ffmpegVer = 'not found';
 
-  try { ytdlpVer  = checkBin(getBin('yt-dlp'));  ytdlpOk  = true; } catch (e) { ytdlpVer  = e.message; }
+  try { ytdlpVer = checkBin(getBin('yt-dlp')); ytdlpOk = true; } catch (e) { ytdlpVer = e.message; }
   try { ffmpegVer = checkBin(getBin('ffmpeg')); ffmpegOk = true; } catch (e) { ffmpegVer = e.message; }
 
   log('Health:', { ytdlpOk, ytdlpVer, ffmpegOk, ffmpegVer });
 
   res.json({
-    status:   ytdlpOk && ffmpegOk ? 'ok' : 'degraded',
+    status: ytdlpOk && ffmpegOk ? 'ok' : 'degraded',
     platform: process.platform,
-    node:     process.version,
-    ytdlp:    { ok: ytdlpOk, version: ytdlpVer, bin: getBin('yt-dlp') },
-    ffmpeg:   { ok: ffmpegOk, version: ffmpegVer, bin: getBin('ffmpeg') },
+    node: process.version,
+    ytdlp: { ok: ytdlpOk, version: ytdlpVer, bin: getBin('yt-dlp') },
+    ffmpeg: { ok: ffmpegOk, version: ffmpegVer, bin: getBin('ffmpeg') },
   });
 });
 
@@ -204,7 +254,7 @@ app.post('/api/info', (req, res) => {
   log('INFO:', url);
 
   const ytdlp = getBin('yt-dlp');
-  const args  = ['--dump-json', '--no-playlist', url];
+  const args = ['--dump-json', '--no-playlist', url];
 
   let stdout = '', stderr = '';
   let proc;
@@ -229,18 +279,19 @@ app.post('/api/info', (req, res) => {
     log('INFO exit:', code);
     if (code !== 0) {
       return res.status(400).json({
-        error:  'Could not fetch video info.',
+        error: 'Could not fetch video info.',
         detail: stderr.slice(-2000),
       });
     }
     try {
       const info = JSON.parse(stdout.trim().split('\n')[0]);
       res.json({
-        title:      info.title,
-        thumbnail:  info.thumbnail,
-        duration:   info.duration,
-        uploader:   info.uploader || info.channel,
+        title: info.title,
+        thumbnail: info.thumbnail,
+        duration: info.duration,
+        uploader: info.uploader || info.channel,
         view_count: info.view_count,
+        availability: getMediaAvailability(info),
       });
     } catch (e) {
       log('INFO JSON parse error:', e.message);
@@ -270,13 +321,13 @@ app.post('/api/download-stream', (req, res) => {
     return res.status(500).json({ error: `ffmpeg not found: ${e.message}` });
   }
 
-  res.setHeader('Content-Type',  'text/event-stream');
+  res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Connection',    'keep-alive');
+  res.setHeader('Connection', 'keep-alive');
   res.flushHeaders();
 
   const send = (data) => {
-    try { res.write(`data: ${JSON.stringify(data)}\n\n`); } catch {}
+    try { res.write(`data: ${JSON.stringify(data)}\n\n`); } catch { }
   };
 
   let tmpDir;
@@ -289,7 +340,7 @@ app.post('/api/download-stream', (req, res) => {
   }
 
   const ytdlp = getBin('yt-dlp');
-  const args  = [...buildArgs(tmpDir, { type, format, quality }), url];
+  const args = [...buildArgs(tmpDir, { type, format, quality }), url];
 
   send({ type: 'log', line: `Running: yt-dlp ${args.join(' ')}` });
 
@@ -305,7 +356,7 @@ app.post('/api/download-stream', (req, res) => {
   proc.on('error', err => {
     log('Process error:', err.message);
     send({ type: 'error', message: `yt-dlp process error: ${err.message}` });
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { }
     res.end();
   });
 
@@ -344,13 +395,13 @@ app.post('/api/download-stream', (req, res) => {
         ? 'yt-dlp was killed while trying to run ffmpeg. Make sure ffmpeg is installed and on PATH.'
         : `Process was killed (signal: ${signal}). This usually means ffmpeg is missing or PATH is wrong.`;
       send({ type: 'error', message: hint });
-      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { }
       return res.end();
     }
 
     if (code !== 0) {
       send({ type: 'error', message: `yt-dlp exited with code ${code}. See log lines above.` });
-      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { }
       return res.end();
     }
 
@@ -371,7 +422,7 @@ app.post('/api/download-stream', (req, res) => {
         ? 'Video and audio downloaded separately, but ffmpeg did not merge them. Check ffmpeg install/PATH and try again.'
         : 'yt-dlp succeeded but no matching output file was found. Try a different format.';
       send({ type: 'error', message });
-      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { }
       return res.end();
     }
 
@@ -387,7 +438,7 @@ app.post('/api/download-stream', (req, res) => {
   res.on('close', () => {
     if (!procClosed && !res.writableEnded) {
       log('Client disconnected before download finished');
-      try { proc.kill(); } catch {}
+      try { proc.kill(); } catch { }
     }
   });
 });
@@ -415,12 +466,12 @@ app.get('/api/pickup/:token', (req, res) => {
   const stream = fs.createReadStream(entry.path);
   stream.pipe(res);
   stream.on('end', () => {
-    try { fs.rmSync(entry.tmpDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(entry.tmpDir, { recursive: true, force: true }); } catch { }
     pendingDownloads.delete(req.params.token);
   });
   stream.on('error', err => {
     log('Stream error:', err.message);
-    try { fs.rmSync(entry.tmpDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(entry.tmpDir, { recursive: true, force: true }); } catch { }
     pendingDownloads.delete(req.params.token);
   });
 });
@@ -430,6 +481,6 @@ const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   log(`YT-DL running on http://localhost:${PORT}`);
   log('Platform:', process.platform, '| Node:', process.version);
-  try { log('yt-dlp:', checkBin(getBin('yt-dlp'))); }  catch (e) { log('yt-dlp NOT FOUND:', e.message); }
+  try { log('yt-dlp:', checkBin(getBin('yt-dlp'))); } catch (e) { log('yt-dlp NOT FOUND:', e.message); }
   try { log('ffmpeg:', checkBin(getBin('ffmpeg'))); } catch (e) { log('ffmpeg NOT FOUND:', e.message); }
 });

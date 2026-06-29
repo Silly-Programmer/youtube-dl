@@ -4,7 +4,7 @@ A sleek, aurora-themed YouTube/media downloader powered by **yt-dlp** + **ffmpeg
 
 ## Features
 
-- 🎬 **Video formats:** MP4, WebM, MKV, AVI, MOV
+- 🎬 **Video formats:** MP4, WebM, MKV
 - 🎵 **Audio formats:** MP3, AAC, FLAC, WAV, OPUS, M4A, OGG
 - 📊 **Video quality:** Best, 4K, 1440p, 1080p, 720p, 480p, 360p, 240p
 - 🔊 **Audio quality:** 320/256/192/128/96/64 kbps
